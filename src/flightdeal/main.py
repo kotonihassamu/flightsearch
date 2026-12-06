@@ -15,7 +15,7 @@ import argparse
 import logging
 import sys
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
 
 from .config import load_config
 from .env import load_dotenv
@@ -126,15 +126,29 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
 
-    from . import formatter, pipeline
+    from . import formatter, history, pipeline
 
     fetcher = build_fetcher(fetcher_name)
     if args.fail_route:
         fetcher.fail_routes = set(args.fail_route)  # StubFetcher のみ（上でガード済み）
         log.warning("failure_injected", extra={"segments": sorted(fetcher.fail_routes)})
 
+    started_at = datetime.now(timezone.utc).isoformat()
     with fetcher:
         result = pipeline.run(fetcher, cfg, today=today)
+
+    if not args.dry_run:
+        try:
+            history.export(
+                ((r.route, r.weekend.saturday, r.weekend.sunday, r) for r in result.results),
+                mode="scheduled", origin=cfg.origin, started_at=started_at,
+                conditions={"base_date": today, "weekends_ahead": cfg.weekends_ahead,
+                            "destinations": [r.iata for r in cfg.enabled_destinations],
+                            "outbound_arrive_by": cfg.time_filter.outbound_arrive_by,
+                            "return_depart_after": cfg.time_filter.return_depart_after},
+            )
+        except (OSError, ValueError, TypeError):
+            log.exception("history_export_failed")
 
     notifier = build_notifier(notifier_name)
 

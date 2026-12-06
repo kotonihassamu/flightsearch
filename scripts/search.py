@@ -36,7 +36,7 @@ import random
 import sys
 import time as time_mod
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +82,8 @@ class RouteSearch:
     after_filter_in: int = 0
     combinations: list[Combination] | None = None
     error: str | None = None
+    observed_outbound: list | None = None
+    observed_inbound: list | None = None
 
     @property
     def failed(self) -> bool:
@@ -105,12 +107,14 @@ def search_route(fetcher, route, out_date, back_date, cfg, tf, vpn=None,
 
     try:
         outs = fetch_with_rotation(fetcher, vpn, cfg.origin, route.iata, out_date)
+        result.observed_outbound = list(outs)
         sleep_politely(cfg)
         ins = fetch_with_rotation(fetcher, vpn, route.iata, cfg.origin, back_date)
     except FetchError as e:
         result.error = str(e)
         return result
 
+    result.observed_inbound = list(ins)
     result.outbound_count = len(outs)
     result.inbound_count = len(ins)
 
@@ -361,6 +365,7 @@ def main() -> int:
             print(f"\nVPN確認に失敗しました:\n{e}")
             return 1
 
+    started_at = datetime.now(timezone.utc).isoformat()
     results: list[RouteSearch] = []
     fetcher = build_fetcher(cfg.fetcher)
     try:
@@ -383,6 +388,17 @@ def main() -> int:
         fetcher.close()
         if vpn is not None:
             vpn.close()
+
+    from flightdeal import history
+    try:
+        history.export(
+            ((r.route, out_date, back_date, r) for r in results),
+            mode="manual", origin=cfg.origin, started_at=started_at,
+            conditions={"destinations": [r.iata for r in routes],
+                        "outbound_arrive_by": tf[0], "return_depart_after": tf[1]},
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"履歴の書き出しに失敗しました: {exc}")
 
     report = build_report(results, out_date, back_date, cfg, tf)
     print()

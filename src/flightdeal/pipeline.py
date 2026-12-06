@@ -117,6 +117,7 @@ def process_route(
         outbounds = fetch_with_retry(
             fetcher, cfg.origin, route.iata, weekend.saturday, cfg, Direction.OUTBOUND
         )
+        result.observed_outbound = list(outbounds)
         # 取得項目の欠損で除外された便数を記録する（要件3.2.2）。
         # 除外率が急に上がったらパーサ故障のサイン（docs/アーキテクチャ.md）。
         result.excluded_count += getattr(fetcher, "last_excluded", 0)
@@ -125,6 +126,7 @@ def process_route(
         inbounds = fetch_with_retry(
             fetcher, route.iata, cfg.origin, weekend.sunday, cfg, Direction.RETURN
         )
+        result.observed_inbound = list(inbounds)
         result.excluded_count += getattr(fetcher, "last_excluded", 0)
     except FetchError as e:
         result.error = str(e)
