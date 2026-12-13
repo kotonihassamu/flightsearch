@@ -126,8 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
 
-    from . import formatter, pipeline
+    from . import formatter, history, pipeline
 
+    started = history.now_jst()
     fetcher = build_fetcher(fetcher_name)
     if args.fail_route:
         fetcher.fail_routes = set(args.fail_route)  # StubFetcher のみ（上でガード済み）
@@ -135,6 +136,11 @@ def main(argv: list[str] | None = None) -> int:
 
     with fetcher:
         result = pipeline.run(fetcher, cfg, today=today)
+
+    # 履歴は通知より先に保存する（Issue #2）。通知に失敗しても観測結果は残る。
+    # 保存の失敗は検索・通知を止めない（history.save は例外を投げない）。
+    _save_history(result, cfg, started=started, today=today, dry_run=args.dry_run,
+                  fetcher_name=fetcher_name)
 
     notifier = build_notifier(notifier_name)
 
@@ -168,6 +174,18 @@ def main(argv: list[str] | None = None) -> int:
         extra={"notified": len(result.notifiable), "elapsed": result.elapsed_seconds},
     )
     return 0
+
+
+def _save_history(result, cfg, *, started, today, dry_run: bool, fetcher_name: str) -> None:
+    from . import history
+
+    try:
+        record = history.build_scheduled_record(
+            result, cfg, started=started, today=today, dry_run=dry_run, fetcher=fetcher_name
+        )
+        history.save(record)
+    except Exception as e:  # 記録の組み立てで想定外の例外が出ても通知は続ける
+        log.error("history_failed", extra={"error": f"{type(e).__name__}: {e}"})
 
 
 def _notify(notifier, text: str) -> bool:

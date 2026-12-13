@@ -12,6 +12,9 @@ venv/
 # 実行時の生成物
 artifacts/
 *.log
+# 検索履歴（Issue #2）。原本は OneDrive。公開リポジトリには入れない
+history/
+onedrive_refresh_token.txt
 
 # VPN設定（WireGuardの秘密鍵を含みうる）
 VPN/

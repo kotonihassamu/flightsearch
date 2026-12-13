@@ -136,6 +136,8 @@ def process_route(
 
     result.outbound_count = len(outbounds)
     result.inbound_count = len(inbounds)
+    result.outbound_flights = list(outbounds)
+    result.inbound_flights = list(inbounds)
 
     filtered_out = filters.filter_outbound(outbounds, cfg.time_filter.outbound_arrive_by)
     filtered_in = filters.filter_return(inbounds, cfg.time_filter.return_depart_after)
