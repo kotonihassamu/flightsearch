@@ -3,6 +3,7 @@
 
 # --- required ---
 requests==2.32.3          # LINE Messaging API Push / generic HTTP
+cryptography==51.0.1     # Fernet encrypted handoff; key is never written to artifacts
 
 # --- data source (priority 1: req 3.2.2) ---
 # PINNED. This project uses the 3.x API (FlightQuery / create_filter / parser.parse).

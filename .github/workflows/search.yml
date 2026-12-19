@@ -11,6 +11,7 @@ name: search
 #   - notify を ON にすると LINE に届く（既定 ON）
 #   - 実行ページ下部の Artifacts から全文レポート（検索結果.txt）をダウンロード
 #   - ログの末尾にもレポート全文が出る
+#   - 履歴（JSON）が OneDrive に保存される（設定済みの場合。docs/履歴の保存.md）
 
 on:
   workflow_dispatch:
@@ -90,6 +91,13 @@ jobs:
         env:
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_TO_USER_ID: ${{ secrets.LINE_TO_USER_ID }}
+          # 検索履歴（Issue #2）。ローカル保存に加え、設定があれば OneDrive にも保存する。
+          # 未設定ならアップロードは自動でスキップされ、通知には影響しない。
+          FLIGHTDEAL_HISTORY_DIR: history
+          ONEDRIVE_CLIENT_ID: ${{ vars.ONEDRIVE_CLIENT_ID }}
+          ONEDRIVE_REFRESH_TOKEN: ${{ secrets.ONEDRIVE_REFRESH_TOKEN }}
+          ONEDRIVE_HISTORY_DIR: ${{ vars.ONEDRIVE_HISTORY_DIR }}
+          ONEDRIVE_TOKEN_OUT: ${{ runner.temp }}/onedrive_refresh_token
         run: |
           ARGS="--out ${{ inputs.out_date }} --back ${{ inputs.back_date }}"
           ARGS="$ARGS --top ${{ inputs.top }} --save 検索結果.txt"
@@ -127,3 +135,25 @@ jobs:
           path: 検索結果.txt
           retention-days: 30
           if-no-files-found: warn
+
+      # OneDrive のリフレッシュトークンを、今回受け取った新しいものに差し替える。
+      # 個人用アカウントのトークンは発行から90日で失効するため、毎回更新しておく。
+      # 値はファイル経由で gh に渡し、ログには一切出さない。
+      - name: Rotate OneDrive token
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+        run: |
+          f="$RUNNER_TEMP/onedrive_refresh_token"
+          if [ ! -s "$f" ]; then
+            echo "トークンの更新なし（OneDrive 未設定、または取得に失敗）"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::SECRETS_PAT が未登録のため OneDrive のトークンを更新できません。発行から90日で失効します（docs/履歴の保存.md）"
+          elif gh secret set ONEDRIVE_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$f"; then
+            echo "OK: OneDrive のトークンを更新しました（値は表示しません）"
+          else
+            echo "::warning::OneDrive のトークン更新に失敗しました。SECRETS_PAT の権限（Secrets: Read and write）を確認してください"
+          fi
+          rm -f "$f"

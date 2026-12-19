@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import random
 import time as time_mod
-from datetime import date
+from datetime import date, datetime, timezone, timedelta
 
 from . import filters, pricing, ranking, weekend as weekend_mod
 from .config import Config
@@ -117,6 +117,8 @@ def process_route(
         outbounds = fetch_with_retry(
             fetcher, cfg.origin, route.iata, weekend.saturday, cfg, Direction.OUTBOUND
         )
+        result.outbound_flights = list(outbounds)
+        result.outbound_observed_at = datetime.now(timezone(timedelta(hours=9))).isoformat()
         # 取得項目の欠損で除外された便数を記録する（要件3.2.2）。
         # 除外率が急に上がったらパーサ故障のサイン（docs/アーキテクチャ.md）。
         result.excluded_count += getattr(fetcher, "last_excluded", 0)
@@ -125,6 +127,8 @@ def process_route(
         inbounds = fetch_with_retry(
             fetcher, route.iata, cfg.origin, weekend.sunday, cfg, Direction.RETURN
         )
+        result.inbound_flights = list(inbounds)
+        result.inbound_observed_at = datetime.now(timezone(timedelta(hours=9))).isoformat()
         result.excluded_count += getattr(fetcher, "last_excluded", 0)
     except FetchError as e:
         result.error = str(e)
@@ -136,6 +140,8 @@ def process_route(
 
     result.outbound_count = len(outbounds)
     result.inbound_count = len(inbounds)
+    result.outbound_flights = list(outbounds)
+    result.inbound_flights = list(inbounds)
 
     filtered_out = filters.filter_outbound(outbounds, cfg.time_filter.outbound_arrive_by)
     filtered_in = filters.filter_return(inbounds, cfg.time_filter.return_depart_after)

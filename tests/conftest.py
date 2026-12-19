@@ -65,6 +65,11 @@ _TEST_CONFIG_PATH.write_text(
 )
 _os.environ["FLIGHTDEAL_CONFIG"] = str(_TEST_CONFIG_PATH)
 
+# main() / search.py がテスト中にリポジトリ直下の history/ を汚さないよう一時フォルダへ。
+# .env に OneDrive の設定があっても、テストからは絶対にアップロードしない。
+_os.environ["FLIGHTDEAL_HISTORY_DIR"] = tempfile.mkdtemp(prefix="flightdeal_history_")
+_os.environ["FLIGHTDEAL_ONEDRIVE"] = "off"
+
 
 @pytest.fixture
 def cfg():

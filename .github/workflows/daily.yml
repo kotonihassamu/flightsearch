@@ -29,6 +29,10 @@ on:
         description: "StubFetcher + コンソール通知で実行（外部接続なし）"
         type: boolean
         default: false
+      notify:
+        description: "LINEを送る（falseは実検索・保存のみ）"
+        type: boolean
+        default: true
   # 外部cronの30分後に起動する保険。preflight で二重実行を防ぐ。
   schedule:
     - cron: "30 21 * * *"   # 06:30 JST（morning のフォールバック）
@@ -187,7 +191,7 @@ jobs:
       # Secrets 未登録のまま検索を走らせても最後に通知で失敗するだけなので、
       # 実行前に確認する。値そのものは絶対に出力しない（要件4.4）。
       - name: Check secrets
-        if: ${{ inputs.dry_run != true }}
+        if: ${{ inputs.dry_run != true && (github.event_name != 'workflow_dispatch' || inputs.notify != false) }}
         env:
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_TO_USER_ID: ${{ secrets.LINE_TO_USER_ID }}
@@ -224,12 +228,55 @@ jobs:
         env:
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_TO_USER_ID: ${{ secrets.LINE_TO_USER_ID }}
+          # 検索履歴（Issue #2）。ローカル保存に加え、設定があれば OneDrive にも保存する。
+          # 未設定ならアップロードは自動でスキップされ、通知には影響しない。
+          FLIGHTDEAL_HISTORY_DIR: history
+          PORTAL_EXPORT_KEY: ${{ secrets.PORTAL_EXPORT_KEY }}
+          PORTAL_EXPORT_DIR: portal-transfer
+          ONEDRIVE_CLIENT_ID: ${{ vars.ONEDRIVE_CLIENT_ID }}
+          ONEDRIVE_REFRESH_TOKEN: ${{ secrets.ONEDRIVE_REFRESH_TOKEN }}
+          ONEDRIVE_HISTORY_DIR: ${{ vars.ONEDRIVE_HISTORY_DIR }}
+          ONEDRIVE_TOKEN_OUT: ${{ runner.temp }}/onedrive_refresh_token
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python -m flightdeal.main --dry-run
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.notify }}" = "false" ]; then
+            python -m flightdeal.main --no-notify
           else
             python -m flightdeal.main
           fi
+
+      # OneDrive のリフレッシュトークンを、今回受け取った新しいものに差し替える。
+      # 個人用アカウントのトークンは発行から90日で失効するため、毎回更新しておく。
+      # 値はファイル経由で gh に渡し、ログには一切出さない。
+      - name: Rotate OneDrive token
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+        run: |
+          f="$RUNNER_TEMP/onedrive_refresh_token"
+          if [ ! -s "$f" ]; then
+            echo "トークンの更新なし（OneDrive 未設定、または取得に失敗）"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::SECRETS_PAT が未登録のため OneDrive のトークンを更新できません。発行から90日で失効します（docs/履歴の保存.md）"
+          elif gh secret set ONEDRIVE_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$f"; then
+            echo "OK: OneDrive のトークンを更新しました（値は表示しません）"
+          else
+            echo "::warning::OneDrive のトークン更新に失敗しました。SECRETS_PAT の権限（Secrets: Read and write）を確認してください"
+          fi
+          rm -f "$f"
+
+      # 履歴の控え（原本は OneDrive）。OneDrive への保存に失敗した回の回収用。
+      - name: Upload encrypted portal handoff
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-flight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: portal-transfer/*.fernet
+          retention-days: 90
+          if-no-files-found: ignore
 
       # 要件4.3: 失敗時は調査用の生HTMLを7日間保持する
       - name: Upload debug artifacts
