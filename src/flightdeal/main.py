@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="flightdeal", description="週末格安航空券 自動発見・通知")
     p.add_argument("--config", default=None, help="config.json のパス")
     p.add_argument("--dry-run", action="store_true", help="StubFetcher + コンソール通知で実行")
+    p.add_argument("--no-notify",action="store_true",help="実検索・保存のみ。LINEを送信しない")
     p.add_argument("--today", default=None, help="基準日を上書き (YYYY-MM-DD)。週末算出のテスト用")
     p.add_argument("--status", action="store_true", help="実装状況（TODO一覧）を表示して終了")
     p.add_argument(
@@ -80,7 +81,7 @@ def print_status(config_path: str | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    setup_logging(logging.WARNING if args.no_notify else logging.DEBUG if args.verbose else logging.INFO)
 
     # .env があれば読み込む（既存の環境変数=GitHub Secrets が優先。要件4.4）
     load_dotenv()
@@ -98,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     fetcher_name = "stub" if args.dry_run else cfg.fetcher
-    notifier_name = "console" if args.dry_run else cfg.notifier
+    notifier_name = "console" if args.dry_run or args.no_notify else cfg.notifier
 
     if args.test_notify:
         return send_test_notification(cfg, notifier_name)
@@ -126,8 +127,9 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
 
-    from . import formatter, pipeline
+    from . import formatter, history, pipeline
 
+    started = history.now_jst()
     fetcher = build_fetcher(fetcher_name)
     if args.fail_route:
         fetcher.fail_routes = set(args.fail_route)  # StubFetcher のみ（上でガード済み）
@@ -136,6 +138,20 @@ def main(argv: list[str] | None = None) -> int:
     with fetcher:
         result = pipeline.run(fetcher, cfg, today=today)
 
+    # 履歴は通知より先に保存する（Issue #2）。通知に失敗しても観測結果は残る。
+    # 保存の失敗は検索・通知を止めない（history.save は例外を投げない）。
+    selected = formatter.select_for_notification(result,cfg.notify_max_total)
+    record = _save_history(result, cfg, started=started, today=today, dry_run=args.dry_run,
+                          fetcher_name=fetcher_name)
+    try:
+        from . import portal_export
+        if record is not None:
+            portal_export.save(record,result,cfg,selected,notify_enabled=not args.no_notify and not args.dry_run)
+    except Exception as error:
+        log.warning("portal_export_failed",extra={"error_type":type(error).__name__})
+
+    if args.no_notify:
+        return 2 if result.all_failed else 0
     notifier = build_notifier(notifier_name)
 
     if result.all_failed:
@@ -150,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         notified = _notify(notifier, formatter.format_failure(result))
         return 2 if notified else 3
 
-    body = formatter.format_run(result, max_total=cfg.notify_max_total)
+    body = formatter.format_run(result, max_total=cfg.notify_max_total,selected=selected)
     if not body:
         log.info("run_no_deal", extra={"elapsed": result.elapsed_seconds})
         # 0件でも通知する設定なら「該当なし」を1通送る。
@@ -168,6 +184,19 @@ def main(argv: list[str] | None = None) -> int:
         extra={"notified": len(result.notifiable), "elapsed": result.elapsed_seconds},
     )
     return 0
+
+
+def _save_history(result, cfg, *, started, today, dry_run: bool, fetcher_name: str) -> dict | None:
+    from . import history
+
+    try:
+        record = history.build_scheduled_record(
+            result, cfg, started=started, today=today, dry_run=dry_run, fetcher=fetcher_name
+        )
+        history.save(record)
+        return record
+    except Exception as e:  # 記録の組み立てで想定外の例外が出ても通知は続ける
+        log.error("history_failed", extra={"error": f"{type(e).__name__}: {e}"})
 
 
 def _notify(notifier, text: str) -> bool:

@@ -99,7 +99,14 @@ def _flight_no(number: str | None) -> str:
 _RANK_ORDER = {Rank.S: 0, Rank.A: 1, Rank.B: 2, Rank.NONE: 3}
 
 
-def format_run(result: RunResult, max_total: int = 0) -> str:
+def select_for_notification(result: RunResult, max_total: int = 0) -> list[Combination]:
+    """One selection shared by LINE formatting and the portal export."""
+    from .ranking import limit_total
+    return sorted(limit_total(result.notifiable,max_total),
+        key=lambda c:(c.total_price,c.route.iata,c.weekend.index,c.outbound.depart_time))
+
+
+def format_run(result: RunResult, max_total: int = 0, *, selected=None) -> str:
     """全結果を1通に集約した本文を返す（要件3.6 集約）。
 
     Args:
@@ -116,7 +123,7 @@ def format_run(result: RunResult, max_total: int = 0) -> str:
     if not all_combos:
         return ""
 
-    combos = limit_total(all_combos, max_total)
+    combos = select_for_notification(result,max_total) if selected is None else selected
     omitted = len(all_combos) - len(combos)
 
     # 表示順は安い順（多空港だと路線順よりお得順のほうが実用的）

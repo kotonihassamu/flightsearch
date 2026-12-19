@@ -24,6 +24,8 @@
     # 時間帯を自分で指定
     python scripts/search.py --out 2026-09-19 --back 2026-09-22 --arrive-by 14:00 --depart-after 15:00
 
+    # 結果は history/ に履歴（JSON）として自動保存される（Issue #2）。不要なら --no-history
+
     # 結果をLINEにも送る / VPNを使う
     python scripts/search.py --out 2026-09-19 --back 2026-09-22 --dest OKA --line
     python scripts/search.py --out 2026-09-19 --back 2026-09-22 --all --vpn
@@ -42,12 +44,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from flightdeal import filters, formatter, pricing, ranking  # noqa: E402
+from flightdeal import filters, formatter, history, pricing, ranking  # noqa: E402
 from flightdeal.config import load_config  # noqa: E402
 from flightdeal.env import load_dotenv  # noqa: E402
 from flightdeal.fetchers import FetchError, build_fetcher  # noqa: E402
 from flightdeal.logging_setup import ensure_console_encoding  # noqa: E402
-from flightdeal.models import Combination, Rank, RouteConfig, WeekendDates  # noqa: E402
+from flightdeal.models import Combination, Flight, Rank, RouteConfig, WeekendDates  # noqa: E402
+from flightdeal import onedrive  # noqa: E402
 from flightdeal.notifiers import build_notifier  # noqa: E402
 from flightdeal.vpn import VpnController, fetch_with_rotation  # noqa: E402
 
@@ -82,6 +85,11 @@ class RouteSearch:
     after_filter_in: int = 0
     combinations: list[Combination] | None = None
     error: str | None = None
+    out_date: date | None = None
+    back_date: date | None = None
+    # 取得した全便（時間帯フィルター前）。履歴の保存用。
+    outbound_flights: list[Flight] | None = None
+    inbound_flights: list[Flight] | None = None
 
     @property
     def failed(self) -> bool:
@@ -100,7 +108,7 @@ def search_route(fetcher, route, out_date, back_date, cfg, tf, vpn=None,
 
     tf: (arrive_by, depart_after) いずれも None なら時間帯フィルターなし。
     """
-    result = RouteSearch(route=route)
+    result = RouteSearch(route=route, out_date=out_date, back_date=back_date)
     arrive_by, depart_after = tf
 
     try:
@@ -113,6 +121,8 @@ def search_route(fetcher, route, out_date, back_date, cfg, tf, vpn=None,
 
     result.outbound_count = len(outs)
     result.inbound_count = len(ins)
+    result.outbound_flights = list(outs)
+    result.inbound_flights = list(ins)
 
     if arrive_by is not None:
         outs = filters.filter_outbound(outs, arrive_by)
@@ -140,6 +150,41 @@ def search_route(fetcher, route, out_date, back_date, cfg, tf, vpn=None,
     combos.sort(key=lambda c: (c.total_price, c.outbound.depart_time))
     result.combinations = combos[:top_n]
     return result
+
+
+def build_history_record(results: list[RouteSearch], *, started, out_date: date,
+                         back_date: date, cfg, tf, top: int, dests: list[str]) -> dict:
+    """手動検索の履歴（history.py の共通形式）を組み立てる。"""
+    routes = [
+        history.RouteRecord(
+            iata=r.route.iata, name=r.route.name,
+            market_price=r.route.market_price, max_price=r.route.max_price,
+            out_date=r.out_date or out_date, back_date=r.back_date or back_date,
+            error=r.error,
+            outbound_flights=r.outbound_flights or [],
+            inbound_flights=r.inbound_flights or [],
+            combinations=r.combinations or [],
+            cheapest_total=r.best.total_price if r.best else None,
+        )
+        for r in results
+    ]
+    arrive_by, depart_after = tf
+    conditions = {
+        "origin": cfg.origin,
+        "out_date": out_date.isoformat(),
+        "back_date": back_date.isoformat(),
+        "time_filter": {
+            "outbound_arrive_by": arrive_by.strftime("%H:%M") if arrive_by else None,
+            "return_depart_after": depart_after.strftime("%H:%M") if depart_after else None,
+        },
+        "routes": dests,
+        "top": top,
+    }
+    return history.build_record(
+        kind="manual", started=started, routes=routes, conditions=conditions,
+        dry_run=False, fetcher=cfg.fetcher,
+        has_deal=any(r.best for r in results if not r.failed),
+    )
 
 
 def sleep_politely(cfg) -> None:
@@ -285,6 +330,8 @@ def main() -> int:
     p.add_argument("--line", action="store_true", help="結果をLINEにも送る")
     p.add_argument("--save", nargs="?", const="", default=None, metavar="PATH",
                    help="結果をテキストに保存（パス省略で自動命名）")
+    p.add_argument("--no-history", action="store_true",
+                   help="履歴（history/ と OneDrive）に保存しない")
     p.add_argument("--vpn", action="store_true", help="VPN必須で実行しBot判定時に切替")
     p.add_argument("--config", default=None)
     args = p.parse_args()
@@ -362,6 +409,7 @@ def main() -> int:
             return 1
 
     results: list[RouteSearch] = []
+    started = history.now_jst()
     fetcher = build_fetcher(cfg.fetcher)
     try:
         for n, route in enumerate(routes, 1):
@@ -387,6 +435,22 @@ def main() -> int:
     report = build_report(results, out_date, back_date, cfg, tf)
     print()
     print(report)
+
+    # 履歴はLINE送信より先に保存する。失敗しても検索結果の表示・送信は続ける。
+    if not args.no_history and results:
+        try:
+            record = build_history_record(
+                results, started=started, out_date=out_date, back_date=back_date,
+                cfg=cfg, tf=tf, top=args.top, dests=[r.iata for r in routes])
+            saved, uploaded = history.save(record)
+            if saved:
+                print(f"\n履歴を保存しました: {saved}")
+            if uploaded:
+                print("OneDrive にも保存しました。")
+            elif onedrive.is_configured():
+                print("⚠ OneDrive への保存に失敗しました（ローカルには保存済み）。")
+        except Exception as e:
+            print(f"\n履歴の保存に失敗しました（検索結果には影響しません）: {e}")
 
     if args.save is not None:
         path = Path(args.save) if args.save else (

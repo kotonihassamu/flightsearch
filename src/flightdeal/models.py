@@ -110,6 +110,11 @@ class RouteResult:
     combinations: list[Combination] = field(default_factory=list)
     cheapest_total: int | None = None  # 時間帯フィルタ後の最安実質価格（ランク外含む・相場調整用）
     error: str | None = None
+    outbound_observed_at: str | None = None
+    inbound_observed_at: str | None = None
+    # 取得した全便（時間帯フィルター前）。通知には使わず、履歴の保存用（history.py）。
+    outbound_flights: list[Flight] = field(default_factory=list)
+    inbound_flights: list[Flight] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
