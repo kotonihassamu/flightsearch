@@ -56,6 +56,7 @@ def build(record,result,cfg,selected,*,notify_enabled):
         completed_at=record["saved_at"],status=record["status"],dry_run=record["dry_run"],
         notify_enabled=notify_enabled,rule_version=rule,conditions={**record["conditions"],"notify_max_total":cfg.notify_max_total},
         routes=routes,candidates=candidates)
+    observations=list({row['observation_id']:row for row in observations}.values())
     return dict(schema="personal-portal-flight/1",web=web,history=record,oneway_observations=observations)
 
 
