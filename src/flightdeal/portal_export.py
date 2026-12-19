@@ -16,6 +16,9 @@ def identity(value):
 
 def build(record,result,cfg,selected,*,notify_enabled):
     rule=identity([cfg.rank_thresholds,cfg.baggage_surcharge_oneway,
+        cfg.lcc_airlines,cfg.fsc_airlines,cfg.carry_on_free_airlines,
+        [[d.iata,d.market_price,d.max_price] for d in cfg.enabled_destinations],
+        cfg.notify_top_n_per_route,cfg.notify_max_total,
         (Path(__file__).parent/"ranking.py").read_text(encoding="utf-8"),
         (Path(__file__).parent/"pricing.py").read_text(encoding="utf-8")])
     routes=[]

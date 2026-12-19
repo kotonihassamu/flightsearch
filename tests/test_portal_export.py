@@ -35,6 +35,14 @@ def test_oneway_observations_are_time_filtered_and_not_ranked(cfg):
         else:
             assert row["flight"]["depart"] >= cfg.time_filter.return_depart_after.strftime('%H:%M')
 
+def test_duplicate_raw_flight_is_one_observation(cfg):
+    cfg,run,record=result(cfg)
+    r=run.results[0]
+    r.outbound_flights+=r.outbound_flights[:1]
+    bundle=portal_export.build(record,run,cfg,[],notify_enabled=False)
+    ids=[row['observation_id'] for row in bundle['oneway_observations']]
+    assert len(ids)==len(set(ids))
+
 
 def test_encrypted_handoff_roundtrip(tmp_path,monkeypatch,cfg):
     cfg,run,record=result(cfg)
